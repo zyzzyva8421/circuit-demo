@@ -18,6 +18,7 @@ void longestPathLayering(LGraph* lgraph);
 
 // Node placement
 void brandesKoepfPlace(LGraph* lgraph, const LayoutOptions& options);
+void networkSimplexPlace(LGraph* lgraph, const LayoutOptions& options);
 
 // Edge routing  
 void orthogonalRoute(ElkGraph* graph, const LayoutOptions& options);

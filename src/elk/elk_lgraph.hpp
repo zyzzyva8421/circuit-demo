@@ -96,6 +96,10 @@ public:
     double y() const { return y_; }
     void setX(double x) { x_ = x; }
     void setY(double y) { y_ = y; }
+    
+    // Get incoming/outgoing edges from LGraph
+    std::vector<LEdge*> incoming() const;
+    std::vector<LEdge*> outgoing() const;
 
 private:
     ElkNode* elkNode_;

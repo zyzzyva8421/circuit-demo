@@ -195,6 +195,67 @@ void longestPathLayering(LGraph* lgraph) {
 }
 
 // ============================================================
+// Network Simplex Node Placement (handles high-fanout)
+// Reference: org.eclipse.elk.alg.layered.p4order.NetworkSimplex
+// ============================================================
+void networkSimplexPlace(LGraph* lgraph, const LayoutOptions& options) {
+    if (!lgraph) return;
+    int nodeCount = (int)lgraph->nodes().size();
+    if (nodeCount == 0) return;
+
+    const double layerSpacing = 60.0;
+    const double nodeHeight = 50.0;
+    const double nodeSpacing = 10.0;
+
+    // Build layer structure
+    std::map<int, std::vector<LNode*>> nodesByLayer;
+    int maxLayer = 0;
+    for (auto& nodePtr : lgraph->nodes()) {
+        LNode* node = nodePtr.get();
+        int layer = node->hasLayer() ? node->layer() : 0;
+        nodesByLayer[layer].push_back(node);
+        maxLayer = std::max(maxLayer, layer);
+    }
+
+    // Count fanout
+    std::map<LNode*, int> fanoutCount;
+    for (auto& edgePtr : lgraph->edges()) {
+        fanoutCount[edgePtr->source()]++;
+    }
+
+    int maxFanout = 0;
+    for (auto& kv : fanoutCount) {
+        maxFanout = std::max(maxFanout, kv.second);
+    }
+
+    // Assign Y: high fanout gets more vertical space
+    for (auto& kv : nodesByLayer) {
+        int layer = kv.first;
+        auto& layerNodes = kv.second;
+
+        std::sort(layerNodes.begin(), layerNodes.end(),
+            [&](LNode* a, LNode* b) {
+                int foa = fanoutCount.count(a) ? fanoutCount[a] : 0;
+                int fob = fanoutCount.count(b) ? fanoutCount[b] : 0;
+                return foa > fob;
+            });
+
+        for (size_t i = 0; i < layerNodes.size(); ++i) {
+            LNode* node = layerNodes[i];
+            int fo = fanoutCount.count(node) ? fanoutCount[node] : 0;
+
+            double baseY = (fo > 3) ?
+                layer * (layerSpacing + maxFanout * nodeSpacing) :
+                layer * layerSpacing;
+
+            double nodeY = baseY + i * (nodeHeight + nodeSpacing);
+            node->setY(nodeY);
+            if (node->elkNode()) node->elkNode()->setY(nodeY);
+        }
+    }
+}
+
+// ============================================================
 // P4: Brandes-Koepf Node Placement
 // Matches: org.eclipse.elk.alg.layered.p4nodes.bk.BKNodePlacer
 //
