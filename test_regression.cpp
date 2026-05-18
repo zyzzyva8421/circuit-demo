@@ -33,6 +33,8 @@
 #include <string>
 #include <set>
 #include <vector>
+#include <thread>
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <chrono>
@@ -260,9 +262,8 @@ static Metrics measure(const std::string& path, const std::string& stderrLog, bo
     } else { m.collisionPairs=-1; m.edgesWithCollision=-1; }
 
     // 8. Hard: wirePassesInstance — edge segment pierces a module body (non src/tgt)
-    // Checked even for large graphs (O(E*N) but uses bounding-box early-out).
+    // Checked even for large graphs (O(E*N)) - MULTI-THREADED
     {
-        // Build simple Y-center sorted index for module nodes.
         std::vector<CNode*> modNodes;
         for (auto* n : graph.nodes)
             if (n->data.type == CircuitNodeType::ModuleInstance ||
@@ -271,41 +272,54 @@ static Metrics measure(const std::string& path, const std::string& stderrLog, bo
         std::sort(modNodes.begin(), modNodes.end(),
                   [](CNode* a, CNode* b){ return a->y < b->y; });
         const double MARGIN = 1.0;
-        for (auto* e : graph.edges) {
-            for (size_t si = 0; si + 1 < e->points.size(); ++si) {
-                double x1=e->points[si].x(),   y1=e->points[si].y();
-                double x2=e->points[si+1].x(), y2=e->points[si+1].y();
-                double mnX=std::min(x1,x2)-MARGIN, mxX=std::max(x1,x2)+MARGIN;
-                double mnY=std::min(y1,y2)-MARGIN, mxY=std::max(y1,y2)+MARGIN;
-                for (auto* n : modNodes) {
-                    if (n->y > mxY) break;          // sorted by y, no need to continue
-                    if (n == e->source || n == e->target) continue;
-                    if (n->y + n->height < mnY) continue;
-                    if (n->x + n->width  < mnX || n->x > mxX) continue;
-                    // Strict interior check (shrink by MARGIN to ignore pin-edge grazing)
-                    double rx0 = n->x + MARGIN, rx1 = n->x + n->width  - MARGIN;
-                    double ry0 = n->y + MARGIN, ry1 = n->y + n->height - MARGIN;
-                    if (rx0 >= rx1 || ry0 >= ry1) continue;
-                    // Horizontal segment
-                    if (std::abs(y1-y2) < 0.001) {
-                        if (y1 > ry0 && y1 < ry1 &&
-                            std::max(x1,x2) > rx0 && std::min(x1,x2) < rx1)
-                            m.wirePassesInstance++;
-                    // Vertical segment
-                    } else if (std::abs(x1-x2) < 0.001) {
-                        if (x1 > rx0 && x1 < rx1 &&
-                            std::max(y1,y2) > ry0 && std::min(y1,y2) < ry1)
-                            m.wirePassesInstance++;
+        
+        std::atomic<int> wirePassCount(0);
+        
+        auto checkEdge = [&](int start, int end) {
+            int local = 0;
+            for (int i = start; i < end && i < (int)graph.edges.size(); ++i) {
+                auto* e = graph.edges[i];
+                for (size_t si = 0; si + 1 < e->points.size(); ++si) {
+                    double x1=e->points[si].x(),   y1=e->points[si].y();
+                    double x2=e->points[si+1].x(), y2=e->points[si+1].y();
+                    double mnX=std::min(x1,x2)-MARGIN, mxX=std::max(x1,x2)+MARGIN;
+                    double mnY=std::min(y1,y2)-MARGIN, mxY=std::max(y1,y2)+MARGIN;
+                    for (auto* n : modNodes) {
+                        if (n->y > mxY) break;
+                        if (n == e->source || n == e->target) continue;
+                        if (n->y + n->height < mnY) continue;
+                        if (n->x + n->width  < mnX || n->x > mxX) continue;
+                        double rx0 = n->x + MARGIN, rx1 = n->x + n->width  - MARGIN;
+                        double ry0 = n->y + MARGIN, ry1 = n->y + n->height - MARGIN;
+                        if (rx0 >= rx1 || ry0 >= ry1) continue;
+                        if (std::abs(y1-y2) < 0.001) {
+                            if (y1 > ry0 && y1 < ry1 && std::max(x1,x2) > rx0 && std::min(x1,x2) < rx1)
+                                local++;
+                        } else if (std::abs(x1-x2) < 0.001) {
+                            if (x1 > rx0 && x1 < rx1 && std::max(y1,y2) > ry0 && std::min(y1,y2) < ry1)
+                                local++;
+                        }
                     }
                 }
             }
+            wirePassCount += local;
+        };
+        
+        int n = (int)graph.edges.size();
+        int numThreads = std::min(4, std::max(1, n / 200));
+        int batch = (n + numThreads - 1) / numThreads;
+        std::vector<std::thread> threads;
+        for (int t = 0; t < numThreads; ++t) {
+            int start = t * batch;
+            int end = std::min(start + batch, n);
+            if (start < n) threads.emplace_back(checkEdge, start, end);
         }
+        for (auto& th : threads) th.join();
+        m.wirePassesInstance = wirePassCount;
     }
 
     // 8b. Hard: wireEndpointStubCrossing — endpoint-related self-overlap.
-    //     wirePassesInstance skips source/target nodes, so this block explicitly checks
-    //     whether any routed segment enters source/target body interior (strict interior,
-    //     margin-shrunk) to catch cases where a route folds back through its own endpoint.
+    // MULTI-THREADED
     {
         const double MARGIN_EP = 1.0;
         auto segmentIntersectsBodyInterior = [&](CNode* n,
@@ -336,47 +350,43 @@ static Metrics measure(const std::string& path, const std::string& stderrLog, bo
 
             return false;
         };
-
-        for (auto* e : graph.edges) {
-            if (e->points.size() < 2) continue;
-            const size_t nseg = e->points.size() - 1;
-            // Only check middle segments; skip first 2 and last 2 to avoid flagging legal lead-in/lead-out.
-            // This detects only true fold-back crossings where a route re-enters its endpoint.
-            for (size_t si = 2; si + 2 < nseg; ++si) {
-                const QPointF& p0 = e->points[si];
-                const QPointF& p1 = e->points[si + 1];
-                if (segmentIntersectsBodyInterior(e->source, p0, p1)) {
-                    if (path.find("deep_hierarchy") != std::string::npos)
-                        fprintf(stderr, "[EPDBG] src-hit edge %s:%s -> %s:%s seg=%zu\n",
-                                e->source ? e->source->id.c_str() : "?", e->sourcePort.c_str(),
-                                e->target ? e->target->id.c_str() : "?", e->targetPort.c_str(), si);
-                    m.wireEndpointStubCrossing++;
-                }
-                if (e->target != e->source &&
-                    segmentIntersectsBodyInterior(e->target, p0, p1)) {
-                    if (path.find("deep_hierarchy") != std::string::npos)
-                        fprintf(stderr, "[EPDBG] tgt-hit edge %s:%s -> %s:%s seg=%zu\n",
-                                e->source ? e->source->id.c_str() : "?", e->sourcePort.c_str(),
-                                e->target ? e->target->id.c_str() : "?", e->targetPort.c_str(), si);
-                    m.wireEndpointStubCrossing++;
+        
+        std::atomic<int> stubCount(0);
+        
+        auto checkEdgeStubs = [&](int start, int end) {
+            int local = 0;
+            for (int i = start; i < end && i < (int)graph.edges.size(); ++i) {
+                auto* e = graph.edges[i];
+                if (e->points.size() < 2) continue;
+                const size_t nseg = e->points.size() - 1;
+                for (size_t si = 2; si + 2 < nseg; ++si) {
+                    const QPointF& p0 = e->points[si];
+                    const QPointF& p1 = e->points[si + 1];
+                    if (segmentIntersectsBodyInterior(e->source, p0, p1)) local++;
+                    if (e->target != e->source && segmentIntersectsBodyInterior(e->target, p0, p1)) local++;
                 }
             }
+            stubCount += local;
+        };
+        
+        int n = (int)graph.edges.size();
+        int numThreads = std::min(4, std::max(1, n / 200));
+        int batch = (n + numThreads - 1) / numThreads;
+        std::vector<std::thread> threads;
+        for (int t = 0; t < numThreads; ++t) {
+            int start = t * batch;
+            int end = std::min(start + batch, n);
+            if (start < n) threads.emplace_back(checkEdgeStubs, start, end);
         }
+        for (auto& th : threads) th.join();
+        m.wireEndpointStubCrossing = stubCount;
     }
 
     // 9. Hard: wireOverlapPairs — two different nets share a collinear overlapping wire segment.
-    // H-segment overlaps are the primary concern (visually two parallel wires merge into one).
-    // V-segment overlaps in inter-layer gaps are a known limitation of orthogonal routing
-    // (slot-assigned vertical segments may have Y ranges that slightly exceed port extents).
-    // We check both but count them separately:
-    //   wireOverlapPairs counts H-overlaps exceeding trackGap (significant bus-H collision)
-    //                   and V-overlaps exceeding trackGap (slot-assignment failure).
-    // Only checked for non-large graphs.
-    if (!large) {
-        // routeStep / trackGap approximation (must match elk_circuit_layout.cpp values).
-        // portPort default is 10; routeStep = max(8, portPort) = 10; trackGap = max(20, routeStep*2) = 20.
-        // Use a higher threshold (15) to allow typical routing overlaps.
+    // MULTI-THREADED - runs for all graphs.
+    {
         const double kTrackGap = 15.0;
+        const double OVL_EPS = 2.0;
 
         // Key: (edgeIdx -> netId) where netId = index of (source, sourcePort) group
         std::map<std::pair<CNode*,std::string>, int> netIdMap;
@@ -389,8 +399,8 @@ static Metrics measure(const std::string& path, const std::string& stderrLog, bo
             if (it == netIdMap.end()) { netIdMap[key] = nextNet; edgeNet[ei] = nextNet++; }
             else edgeNet[ei] = it->second;
         }
-        // Collect all H-segments and V-segments per net.
-        struct Seg { int net; double c, lo, hi; }; // c=constant coord, lo/hi=variable range
+        
+        struct Seg { int net; double c, lo, hi; };
         std::vector<Seg> hSegs, vSegs;
         for (size_t ei = 0; ei < graph.edges.size(); ++ei) {
             auto* e = graph.edges[ei];
@@ -398,33 +408,54 @@ static Metrics measure(const std::string& path, const std::string& stderrLog, bo
             for (size_t si = 0; si + 1 < e->points.size(); ++si) {
                 double x1=e->points[si].x(), y1=e->points[si].y();
                 double x2=e->points[si+1].x(), y2=e->points[si+1].y();
-                if (std::abs(y1-y2) < 0.001)       // horizontal
+                if (std::abs(y1-y2) < 0.001)
                     hSegs.push_back({net, y1, std::min(x1,x2), std::max(x1,x2)});
-                else if (std::abs(x1-x2) < 0.001)  // vertical
+                else if (std::abs(x1-x2) < 0.001)
                     vSegs.push_back({net, x1, std::min(y1,y2), std::max(y1,y2)});
             }
         }
-        // Check each group for overlapping collinear segs from different nets.
-        const double OVL_EPS = 2.0;  // collinear tolerance on constant axis (px)
-        // Overlap must exceed kTrackGap to be flagged — smaller overlaps are unavoidable
-        // micro-conflicts at shared slot boundaries in the current orthogonal router.
-        auto checkOverlap = [&](std::vector<Seg>& segs) {
+
+        auto checkOverlap = [&](std::vector<Seg>& segs, std::atomic<int>& count) {
             std::sort(segs.begin(), segs.end(), [](const Seg& a, const Seg& b){
                 return a.c < b.c || (a.c == b.c && a.lo < b.lo); });
-            for (size_t i = 0; i < segs.size(); ++i) {
-                for (size_t j = i+1; j < segs.size(); ++j) {
-                    if (segs[j].c > segs[i].c + OVL_EPS) break;
-                    if (segs[j].net == segs[i].net) continue;
-                    double oLo = std::max(segs[i].lo, segs[j].lo);
-                    double oHi = std::min(segs[i].hi, segs[j].hi);
-                    if (oHi - oLo > kTrackGap) {
-                        m.wireOverlapPairs++;
+            size_t sz = segs.size();
+            std::vector<double> uniqC;
+            for (size_t i = 0; i < sz; ++i) {
+                if (uniqC.empty() || segs[i].c > uniqC.back() + OVL_EPS)
+                    uniqC.push_back(segs[i].c);
+            }
+            size_t numThreads = std::min(4UL, std::max(1UL, uniqC.size() / 10));
+            size_t batch = (uniqC.size() + numThreads - 1) / numThreads;
+            
+            auto processGroup = [&](int thrIdx) {
+                int local = 0;
+                size_t start = thrIdx * batch;
+                size_t end = std::min(start + batch, uniqC.size());
+                for (size_t gi = start; gi < end; ++gi) {
+                    double cVal = uniqC[gi];
+                    for (size_t i = 0; i < sz; ++i) {
+                        if (std::abs(segs[i].c - cVal) > OVL_EPS) continue;
+                        for (size_t j = i + 1; j < sz; ++j) {
+                            if (std::abs(segs[j].c - cVal) > OVL_EPS) break;
+                            if (segs[j].net == segs[i].net) continue;
+                            double oLo = std::max(segs[i].lo, segs[j].lo);
+                            double oHi = std::min(segs[i].hi, segs[j].hi);
+                            if (oHi - oLo > kTrackGap) local++;
+                        }
                     }
                 }
-            }
+                count += local;
+            };
+            
+            std::vector<std::thread> threads;
+            for (size_t t = 0; t < numThreads; ++t) threads.emplace_back(processGroup, t);
+            for (auto& th : threads) th.join();
         };
-        checkOverlap(hSegs);
-        checkOverlap(vSegs);
+
+        std::atomic<int> hCount(0), vCount(0);
+        checkOverlap(hSegs, hCount);
+        checkOverlap(vSegs, vCount);
+        m.wireOverlapPairs = hCount + vCount;
     }
 
     // 8. Geometry + congestion

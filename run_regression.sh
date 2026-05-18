@@ -64,7 +64,9 @@ pass=0; fail=0; skip=0
 run_one() {
     local netlist="$1"
     local mode="$2"        # "baseline" or "compare"
-    local snap="${BASELINE_DIR}/$(basename "${netlist}" .v).snap"
+    local stem
+    stem="$(snapshot_stem "${netlist}")"
+    local snap="${BASELINE_DIR}/${stem}.snap"
 
     if [[ ! -f "${netlist}" ]]; then
         echo -e "  ${YEL}[SKIP]${NC} ${netlist} (not found)"
@@ -101,6 +103,18 @@ run_one() {
         echo -e "  ${GRN}[OK]${NC}"
         ((pass++)) || true
     fi
+}
+
+snapshot_stem() {
+    local netlist="$1"
+    local base
+    base="$(basename "${netlist}" .v)"
+    local hash
+    hash="$(printf '%s' "${netlist}" | sha1sum 2>/dev/null | awk '{print substr($1,1,10)}')"
+    if [[ -z "${hash}" ]]; then
+        hash="$(printf '%s' "${netlist}" | cksum | awk '{print $1}')"
+    fi
+    echo "${base}_${hash}"
 }
 
 # ---- Main --------------------------------------------------------------

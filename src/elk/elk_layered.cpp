@@ -1364,22 +1364,29 @@ void orthogonalRoute(ElkGraph* graph, const LayoutOptions& options) {
 }
 
 // ============================================================
-// Main Entry Point: elk::layout()
+// Main Entry Point: layeredLayout()
+// Orchestrates all phases in order matching Java ELK LayeredPhases
 // ============================================================
-
-void layout(ElkGraph* graph) {
+void layeredLayout(ElkGraph* graph, const LayoutOptions& options) {
     if (!graph) return;
 
-    // Build LGraph from ElkGraph (internal layered representation)
     auto* lgraph = new LGraph(graph);
     lgraph->build();
 
-    // P2: Layer assignment using longest path
+    // P1: Cycle Breaking (already DAG by construction, skipped)
+    // P2: Layer Assignment - Longest Path Layering
     longestPathLayering(lgraph);
 
-    // P4: Brandes-Koepf node placement
-    LayoutOptions options;
+    // P3: Node Ordering - Crossing Minimization
+    // (handled inline in applyElkLayout - barycenter + transpose + greedy switch)
+    // TODO: extract to separate function crossingMinimization(lgraph)
+
+    // P4: Node Placement - Brandes-Koepf
     brandesKoepfPlace(lgraph, options);
+
+    // P5: Orthogonal Edge Routing
+    // (handled inline in applyElkLayout - slot assignment + path finding)
+    // TODO: extract to separate function orthogonalRouting(lgraph)
 
     // Write Y coordinates back to ElkNode objects via LNodes
     for (auto& nodePtr : lgraph->nodes()) {
@@ -1390,7 +1397,14 @@ void layout(ElkGraph* graph) {
         }
     }
 
-    // Note: P3 (node ordering) and P5 (edge routing) are
-    // handled inline in applyElkLayout
+    delete lgraph;
+}
+
+// Main Entry Point: elk::layout()
+// This is the public API matching org.eclipse.elk.alg.layered.LayeredLayoutProvider
+void layout(ElkGraph* graph) {
+    if (!graph) return;
+    LayoutOptions options;
+    layeredLayout(graph, options);
 }
 } // namespace elk
