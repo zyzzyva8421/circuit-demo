@@ -1,5 +1,6 @@
 const ELK = require('elkjs');
 const fs = require('fs');
+const path = require('path');
 
 const elk = new ELK({
   defaultLayoutOptions: {
@@ -8,7 +9,8 @@ const elk = new ELK({
   }
 });
 
-const input = fs.readFileSync('reproduce_elk.json', 'utf8');
+// 使用脚本自身目录定位 reproduce_elk.json
+const input = fs.readFileSync(path.join(__dirname, 'reproduce_elk.json'), 'utf8');
 const graph = JSON.parse(input);
 
 elk.layout(graph)

@@ -383,7 +383,7 @@ void printDiff(const CompareResult& cmp) {
 }
 
 int main(int argc, char** argv) {
-    std::string filename = "test_circuit.v";
+    std::string filename = "testdata/netlists/test_circuit.v";
     bool verbose = false;
 
     for (int i = 1; i < argc; ++i) {

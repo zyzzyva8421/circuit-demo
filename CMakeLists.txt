@@ -21,6 +21,13 @@ include_directories(
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
+# Common ELK source files
+set(ELK_SOURCES
+    src/elk/elk_circuit_layout.cpp
+    src/elk/elk_graph.cpp
+    src/elk/elk_layered.cpp
+)
+
 # Create executable
 add_executable(circuit-demo
     main.cpp
@@ -28,41 +35,37 @@ add_executable(circuit-demo
     mainwindow.h
     netlistparser.h
     circuitgraph.h
-    src/elk/elk_circuit_layout.cpp
-    src/elk/elk_graph.cpp
+    ${ELK_SOURCES}
 )
 
 # Test executable for 1_2_yosys.v
 add_executable(test_1_2_yosys
-    test_1_2_yosys.cpp
+    tests/cpp/test_1_2_yosys.cpp
     netlistparser.h
     circuitgraph.h
-    src/elk/elk_circuit_layout.cpp
-    src/elk/elk_graph.cpp
+    ${ELK_SOURCES}
 )
 
 # Metrics test executable
 add_executable(test_metrics
-    test_metrics.cpp
+    tests/cpp/test_metrics.cpp
     netlistparser.h
     circuitgraph.h
-    src/elk/elk_circuit_layout.cpp
-    src/elk/elk_graph.cpp
+    ${ELK_SOURCES}
 )
 
 # Simple check test executable
 add_executable(test_simple_check
-    test_simple_check.cpp
+    tests/cpp/test_simple_check.cpp
     netlistparser.h
     circuitgraph.h
-    src/elk/elk_circuit_layout.cpp
-    src/elk/elk_graph.cpp
+    ${ELK_SOURCES}
 )
 
 # Copy layout_script.js to build directory
 add_custom_command(TARGET circuit-demo POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy
-        ${CMAKE_CURRENT_SOURCE_DIR}/layout_script.js
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/elkjs/layout_script.js
         $<TARGET_FILE_DIR:circuit-demo>/layout_script.js
 )
 
@@ -97,11 +100,10 @@ target_link_libraries(test_simple_check
 
 # elkjs metrics test executable
 add_executable(test_metrics_elkjs
-    test_metrics_elkjs.cpp
+    tests/cpp/test_metrics_elkjs.cpp
     netlistparser.h
     circuitgraph.h
-    src/elk/elk_circuit_layout.cpp
-    src/elk/elk_graph.cpp
+    ${ELK_SOURCES}
 )
 
 target_link_libraries(test_metrics_elkjs
@@ -113,12 +115,10 @@ target_link_libraries(test_metrics_elkjs
 
 # Regression test executable
 add_executable(test_regression
-    test_regression.cpp
+    tests/cpp/test_regression.cpp
     netlistparser.h
     circuitgraph.h
-    src/elk/elk_circuit_layout.cpp
-    src/elk/elk_graph.cpp
-    src/elk/elk_layered.cpp
+    ${ELK_SOURCES}
 )
 
 target_link_libraries(test_regression
@@ -130,12 +130,10 @@ target_link_libraries(test_regression
 
 # Comparison test: C++ ELK vs elkjs
 add_executable(test_compare_elk
-    test_compare_elk.cpp
+    tests/cpp/test_compare_elk.cpp
     netlistparser.h
     circuitgraph.h
-    src/elk/elk_circuit_layout.cpp
-    src/elk/elk_graph.cpp
-    src/elk/elk_layered.cpp
+    ${ELK_SOURCES}
 )
 
 target_link_libraries(test_compare_elk

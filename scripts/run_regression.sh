@@ -16,8 +16,11 @@
 
 set -euo pipefail
 
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
+
 BUILD_DIR="${BUILD_DIR:-./build}"
-BASELINE_DIR="${BASELINE_DIR:-./regression_baseline}"
+BASELINE_DIR="${BASELINE_DIR:-./regression/baseline}"
 TIMEOUT_SEC="${TIMEOUT_SEC:-60}"
 MODE="${1:-compare}"
 
@@ -39,15 +42,15 @@ fi
 # Small/medium netlists that must complete within TIMEOUT_SEC.
 # Add more designs here as they become available.
 SMALL_NETLISTS=(
-    "1_2_yosys.v"
-    "complex.v"
-    "deep_hierarchy.v"
-    "eqne.v"
-    "ge2.v"
-    "onehot16.v"
-    "timescale.v"
-    "test_circuit.v"
-    "aes_cipher_top.v"
+    "${ROOT_DIR}/testdata/netlists/1_2_yosys.v"
+    "${ROOT_DIR}/testdata/netlists/complex.v"
+    "${ROOT_DIR}/testdata/netlists/deep_hierarchy.v"
+    "${ROOT_DIR}/testdata/netlists/eqne.v"
+    "${ROOT_DIR}/testdata/netlists/ge2.v"
+    "${ROOT_DIR}/testdata/netlists/onehot16.v"
+    "${ROOT_DIR}/testdata/netlists/timescale.v"
+    "${ROOT_DIR}/testdata/netlists/test_circuit.v"
+    "${ROOT_DIR}/testdata/netlists/aes_cipher_top.v"
 )
 
 # Large netlists: only check OOM/crash (no timeout allowed, but must not crash)

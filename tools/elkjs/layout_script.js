@@ -1,4 +1,11 @@
-const ELK = require('elkjs');
+const path = require('path');
+let ELK;
+try {
+  ELK = require('elkjs');
+} catch (error) {
+  // CMake copies this script into build/, while npm dependencies live here.
+  ELK = require(path.join(__dirname, '..', 'tools', 'elkjs', 'node_modules', 'elkjs'));
+}
 
 const elk = new ELK();
 

@@ -968,7 +968,7 @@ void applyElkLayout(CircuitGraph& cg) {
         // Adjacent swap refinement: local O(deg^2) per pair — no bilayerCrossings calls.
         // Reduce passes dramatically for large graphs to maintain speed.
         // Use hardcoded limit since graphComplexity is not in scope here.
-        int localPasses = 1;
+        int localPasses = (graphComplexity <= 20000) ? 2 : 1;
         for (int pass = 0; pass < localPasses; ++pass) {
             bool passChanged = false;
             for (int i = 0; i + 1 < nMv; ++i) {
@@ -1148,18 +1148,24 @@ void applyElkLayout(CircuitGraph& cg) {
     if (graphComplexity > 200000) {
         sweepCount = 0;
         totalModes = 0;
-    } else if (graphComplexity > 50000) {
+    } else if (graphComplexity > 100000) {
         sweepCount = 1;
         totalModes = 1;
-    } else if (graphComplexity > 20000) {
+    } else if (graphComplexity > 50000) {
         sweepCount = 2;
-        totalModes = 1;
-    } else if (graphComplexity > 5000) {
+        totalModes = 2;
+    } else if (graphComplexity > 20000) {
         sweepCount = 3;
         totalModes = 2;
-    } else {
+    } else if (graphComplexity > 10000) {
+        sweepCount = 3;
+        totalModes = 3;
+    } else if (graphComplexity > 1000) {
         sweepCount = 6;
-        totalModes = 4;
+        totalModes = 6;
+    } else {
+        sweepCount = 8;
+        totalModes = 8;
     }
     std::mt19937 rng(12345);
     for (int mode = 0; totalModes > 0 && mode < totalModes; ++mode) {
@@ -1216,7 +1222,7 @@ void applyElkLayout(CircuitGraph& cg) {
             // (they are O(N_layer * deg^2) and dominate runtime).
             if (graphComplexity <= 20000) {
                 if (runTranspose(layerOrder)) anyChanged = true;
-                if (runGreedySwitch(layerOrder, 2)) anyChanged = true;
+                if (runGreedySwitch(layerOrder, (graphComplexity <= 5000) ? 3 : 2)) anyChanged = true;
             }
 
             if (useCrossingEval && (sweep % 2 == 0 || sweep == sweepCount - 1)) {
@@ -1271,7 +1277,7 @@ void applyElkLayout(CircuitGraph& cg) {
         rebuildOrderIndex();
     } else {
     {
-        const int greedySweeps = (graphComplexity > 10000) ? 1 : 2;
+        const int greedySweeps = (graphComplexity > 20000) ? 1 : (graphComplexity > 1000 ? 3 : 4);
         for (int gs = 0; gs < greedySweeps; ++gs) {
             // Forward sweep: left-to-right, fix left layer, move right.
             for (size_t li = 0; li + 1 < layerOrder.size(); ++li) {
@@ -1283,7 +1289,7 @@ void applyElkLayout(CircuitGraph& cg) {
             }
             // Transpose + two-sided greedy switch (converges locally optimal).
             runTranspose(layerOrder);
-            runGreedySwitch(layerOrder, (graphComplexity > 10000) ? 1 : 2);
+            runGreedySwitch(layerOrder, (graphComplexity > 20000) ? 1 : (graphComplexity > 1000 ? 3 : 4));
         }
         // Re-materialize the extLayers ordering back to the real layers map
         // (improveBilayer modifies extLayers in-place).
@@ -1446,11 +1452,13 @@ void applyElkLayout(CircuitGraph& cg) {
         std::map<CNode*, double> innerShift;
         std::map<CNode*, double> y;
 
+        std::map<CNode*, bool> od;
         for (const auto& kv : bkNormalByLayer) {
             for (auto* n : kv.second) {
                 root[n] = n;
                 align[n] = n;
                 innerShift[n] = 0.0;
+                od[n] = true;
             }
         }
 
@@ -1504,6 +1512,7 @@ void applyElkLayout(CircuitGraph& cg) {
                     align[u] = v;
                     root[v] = root[u];
                     align[v] = root[v];
+                    if (!isBkDummyNode(u)) od[root[v]] = false;
                     r = ui;
                     break; // each node aligns with at most one median neighbor (Java BK behavior)
                 }
@@ -2186,15 +2195,42 @@ void applyElkLayout(CircuitGraph& cg) {
 
         int n = (int)hyperSegs.size();
 
+        const bool useTwoTier = (n <= 100); // skip for large gaps to avoid O(n^2 * m) overhead
+
         // Build dependency graph (Java ELK createDependencyIfNecessary).
-        auto countCrossH = [](const std::vector<double>& coords, double lo, double hi) {
+        auto countCross = [](const std::vector<double>& coords, double lo, double hi) {
             int c = 0;
             for (double y : coords) if (y > lo + 0.001 && y < hi - 0.001) ++c;
             return c;
         };
 
+        // Two-tier conflict detection for small/medium gaps.
+        const double confThresh  = 3.0;
+        const double critThresh  = 1.2;
+        const int CRIT_PENALTY   = 100;
+
+        auto evalOrdering = [&](const HyperEdgeSeg& left, const HyperEdgeSeg& right)
+            -> std::tuple<int,int,bool> {
+            int crossings = 0, weight = 0;
+            bool crit = false;
+            auto checkPt = [&](double y, double lo, double hi) {
+                if (y > lo + 0.001 && y < hi - 0.001) {
+                    crossings++;
+                    double d = std::min(std::abs(y - lo), std::abs(y - hi));
+                    if (d < critThresh)  { crit = true; weight += CRIT_PENALTY; }
+                    else if (d < confThresh) weight += 10;
+                    else weight += 1;
+                }
+            };
+            for (double y : right.incomingCoords) checkPt(y, left.startCoord, left.endCoord);
+            for (double y : left.outgoingCoords)   checkPt(y, right.startCoord, right.endCoord);
+            return {crossings, weight, crit};
+        };
+
         std::vector<std::vector<int>> dag2(n);
         std::vector<int> indeg2(n, 0);
+        std::vector<std::vector<bool>> isCritical;
+        if (useTwoTier) isCritical.assign(n, std::vector<bool>(n, false));
 
         for (int i = 0; i < n; ++i) {
             auto& a = hyperSegs[i];
@@ -2203,34 +2239,56 @@ void applyElkLayout(CircuitGraph& cg) {
                 auto& b = hyperSegs[j];
                 if (b.endCoord - b.startCoord < 0.5) continue;
 
-                int cAB = countCrossH(b.incomingCoords, a.startCoord, a.endCoord)
-                        + countCrossH(a.outgoingCoords, b.startCoord, b.endCoord);
-                int cBA = countCrossH(a.incomingCoords, b.startCoord, b.endCoord)
-                        + countCrossH(b.outgoingCoords, a.startCoord, a.endCoord);
-
-                if (cAB < cBA) {
-                    dag2[i].push_back(j); ++indeg2[j];
-                } else if (cBA < cAB) {
-                    dag2[j].push_back(i); ++indeg2[i];
-                } else if (cAB > 0) {
-                    if (a.startCoord <= b.startCoord) { dag2[i].push_back(j); ++indeg2[j]; }
-                    else                              { dag2[j].push_back(i); ++indeg2[i]; }
+                if (useTwoTier) {
+                    auto [cAB, wAB, critAB] = evalOrdering(a, b);
+                    auto [cBA, wBA, critBA] = evalOrdering(b, a);
+                    if (critAB && !critBA) {
+                        dag2[i].push_back(j); indeg2[j]++; isCritical[i][j] = true;
+                    } else if (critBA && !critAB) {
+                        dag2[j].push_back(i); indeg2[i]++; isCritical[j][i] = true;
+                    } else if (critAB && critBA) {} // ambiguous
+                    else if (wAB < wBA) { dag2[i].push_back(j); ++indeg2[j]; }
+                    else if (wBA < wAB) { dag2[j].push_back(i); ++indeg2[i]; }
+                    else if (cAB > 0 || cBA > 0) {
+                        if (a.startCoord <= b.startCoord) { dag2[i].push_back(j); ++indeg2[j]; }
+                        else { dag2[j].push_back(i); ++indeg2[i]; }
+                    }
+                } else {
+                    int cAB = countCross(b.incomingCoords, a.startCoord, a.endCoord)
+                            + countCross(a.outgoingCoords, b.startCoord, b.endCoord);
+                    int cBA = countCross(a.incomingCoords, b.startCoord, b.endCoord)
+                            + countCross(b.outgoingCoords, a.startCoord, b.endCoord);
+                    if (cAB < cBA) { dag2[i].push_back(j); ++indeg2[j]; }
+                    else if (cBA < cAB) { dag2[j].push_back(i); ++indeg2[i]; }
+                    else if (cAB > 0) {
+                        if (a.startCoord <= b.startCoord) { dag2[i].push_back(j); ++indeg2[j]; }
+                        else { dag2[j].push_back(i); ++indeg2[i]; }
+                    }
                 }
             }
         }
 
-        // DFS cycle breaking.
+        // Cycle breaking: for two-tier, try to preserve critical edges.
         std::vector<int> color2(n, 0);
-        std::function<void(int)> dfs2 = [&](int u) {
+        std::function<bool(int)> dfsBreak = [&](int u) -> bool {
             color2[u] = 1;
             for (int ki = (int)dag2[u].size() - 1; ki >= 0; --ki) {
                 int v = dag2[u][ki];
-                if (color2[v] == 1) { --indeg2[v]; dag2[u].erase(dag2[u].begin() + ki); }
-                else if (color2[v] == 0) dfs2(v);
+                if (color2[v] == 1) {
+                    if (useTwoTier && isCritical[u][v]) {
+                        bool hasReverse = false;
+                        for (auto& rev : dag2[v]) if (rev == u) { hasReverse = true; break; }
+                        if (!hasReverse) { dag2[v].push_back(u); ++indeg2[u]; }
+                        --indeg2[v]; dag2[u].erase(dag2[u].begin() + ki);
+                    } else {
+                        --indeg2[v]; dag2[u].erase(dag2[u].begin() + ki);
+                    }
+                } else if (color2[v] == 0) dfsBreak(v);
             }
             color2[u] = 2;
+            return true;
         };
-        for (int i = 0; i < n; ++i) if (color2[i] == 0) dfs2(i);
+        for (int i = 0; i < n; ++i) if (color2[i] == 0) dfsBreak(i);
 
         // Interval graph coloring slot assignment (optimal: slot count = max overlap).
         // Sort by startCoord, use First-Fit with proper non-overlap check.
@@ -2314,16 +2372,16 @@ void applyElkLayout(CircuitGraph& cg) {
     // Use a reduced edge-edge spacing (6.5 vs 10) to match Java ELK's observed gap widths (~250u).
     // Java ELK achieves fewer slots via Y-extent-based hyper-edge merging; we approximate
     // the same gap width by scaling the per-slot spacing proportionally.
-    const double slotEdgeSpacing = 8.0;
+    const double slotEdgeSpacingCompact = 6.0;
     {
         double currentX = 0.0;
         for (const auto& entry : layers) {
             int L = entry.first;
             layerX[L] = currentX;
             int numSlots = slotsPerGap.count(L) ? slotsPerGap[L] : 0;
-            double rw = (numSlots == 0)
+            double rw = (numSlots <= 1)
                 ? minGap
-                : std::max(minGap, 2.0 * edgeNodeSpacingBL + (numSlots - 1) * slotEdgeSpacing);
+                : std::max(minGap, 2.0 * edgeNodeSpacingBL + (numSlots - 1) * slotEdgeSpacingCompact);
             currentX += layerWidths[L] + rw;
         }
     }
@@ -2348,7 +2406,7 @@ void applyElkLayout(CircuitGraph& cg) {
         double rightBoundary = itRX->second;
         double startPos      = leftBoundary + edgeNodeSpacingBL;
         for (auto& hSeg : kv2.second) {
-            double segX = startPos + hSeg.slot * slotEdgeSpacing; // use reduced slot spacing
+            double segX = startPos + hSeg.slot * slotEdgeSpacingCompact;
             segX = std::max(leftBoundary + 1.0, std::min(rightBoundary - 1.0, segX));
             for (auto& [eidx, step] : hSeg.edgeSteps) {
                 laneXByGapSeg[std::make_tuple(L, eidx, step)] = segX;
@@ -2682,13 +2740,20 @@ void applyElkLayout(CircuitGraph& cg) {
                 } else {
                     double xL = std::min(gX1, gX2);
                     double xR = std::max(gX1, gX2);
-                    double prefBusY = (start.y() + end.y()) * 0.5;
-
-                    double busY = skipExpensiveRouteOpts
-                        ? prefBusY
-                        : findSafeHorizontalChannelY(
-                            prefBusY, xL, xR, modIdx, edge->source, edge->target,
-                            occupiedHorizontal, trackGap, routeStep, safeMinY, safeMaxY);
+                    auto findSafeY = [&](double py) -> double {
+                        return skipExpensiveRouteOpts ? py
+                            : findSafeHorizontalChannelY(
+                                py, xL, xR, modIdx, edge->source, edge->target,
+                                occupiedHorizontal, trackGap, routeStep, safeMinY, safeMaxY);
+                    };
+                    double busY_mid = findSafeY((start.y() + end.y()) * 0.5);
+                    double busY_start = findSafeY(start.y());
+                    double busY_end = findSafeY(end.y());
+                    auto vertDist = [&](double y) { return std::abs(start.y() - y) + std::abs(y - end.y()); };
+                    double dMid = vertDist(busY_mid), dStart = vertDist(busY_start), dEnd = vertDist(busY_end);
+                    double busY = busY_mid;
+                    if (dStart < dMid && dStart < dEnd) busY = busY_start;
+                    if (dEnd < dStart && dEnd < dMid) busY = busY_end;
 
                     if (!skipExpensiveRouteOpts && !occupiedVertical.empty()) {
                         auto countVCross = [&](double y) -> int {

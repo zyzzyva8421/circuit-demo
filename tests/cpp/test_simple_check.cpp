@@ -78,7 +78,7 @@ struct SpatialIndex {
 
 int main(int argc, char* argv[]) {
     CircuitGraph graph;
-    std::string filename = (argc > 1) ? argv[1] : "1_2_yosys.v";
+    std::string filename = (argc > 1) ? argv[1] : "testdata/netlists/1_2_yosys.v";
     
     std::cout << "Parsing: " << filename << "\n";
     Netlist netlist = NetlistParser::parse(filename);

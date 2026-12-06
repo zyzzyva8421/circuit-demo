@@ -371,7 +371,7 @@ void printMetrics(const std::string& file, const LayoutMetrics& m) {
 }
 
 int main(int argc, char** argv) {
-    std::string filename = "1_2_yosys.v";
+    std::string filename = "testdata/netlists/1_2_yosys.v";
     if (argc > 1) filename = argv[1];
 
     QCoreApplication app(argc, argv);  // needed for QProcess inside elkjs call

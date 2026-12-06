@@ -410,6 +410,8 @@ public:
         QJsonObject json = toElkJson();
         QJsonDocument doc(json);
         QByteArray inputData = doc.toJson(QJsonDocument::Compact);
+        fprintf(stderr, "[ELKJS-DBG] JSON size: %.1f MB  nodes=%zu edges=%zu\n",
+                inputData.size() / (1024.0 * 1024.0), nodes.size(), edges.size());
 
         // Search for layout_script.js: next to executable, then one level up.
         QString scriptPath;

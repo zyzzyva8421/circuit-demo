@@ -6,7 +6,7 @@
 
 int main() {
     CircuitGraph graph;
-    std::string filename = "1_2_yosys.v";
+    std::string filename = "testdata/netlists/1_2_yosys.v";
     
     std::cout << "Testing: " << filename << std::endl;
     Netlist netlist = NetlistParser::parse(filename);
